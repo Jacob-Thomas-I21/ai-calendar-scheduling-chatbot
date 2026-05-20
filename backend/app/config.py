@@ -19,9 +19,14 @@ ENV_FILE = PROJECT_ROOT / ".env"
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
-    # --- OpenAI ---
-    openai_api_key: str = Field(..., description="OpenAI API key for GPT-4o-mini")
-    openai_model: str = Field("gpt-4o-mini", description="OpenAI model to use")
+    # --- Grok (xAI) — default LLM provider ---
+    grok_api_key: str = Field(..., description="xAI Grok API key")
+    grok_model: str = Field("grok-4.3", description="Grok model to use")
+    grok_base_url: str = Field("https://api.x.ai/v1", description="xAI API base URL")
+
+    # --- OpenAI (optional fallback) ---
+    openai_api_key: str = Field("", description="OpenAI API key (optional)")
+    openai_model: str = Field("gpt-4o-mini", description="OpenAI model (optional)")
 
     # --- Google OAuth 2.0 ---
     google_client_id: str = Field(..., description="Google OAuth client ID")

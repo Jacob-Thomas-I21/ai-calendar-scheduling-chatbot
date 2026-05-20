@@ -1,14 +1,14 @@
 """
-AI Agent — OpenAI tool-calling agent for calendar scheduling.
+AI Agent — Grok (xAI) tool-calling agent for calendar scheduling.
 
 Core design:
     1. User sends a natural language message
-    2. Agent sends it to GPT-4o-mini with tool definitions
+    2. Agent sends it to Grok with tool definitions
     3. If LLM returns tool_calls → execute them → feed results back → repeat
     4. If LLM returns a text response → return it to the user
 
 The agent never parses free text for intent — it relies entirely on
-OpenAI's structured tool-calling. This is deterministic and testable.
+Grok's structured tool-calling (OpenAI-compatible API). This is deterministic and testable.
 """
 
 import json
@@ -38,6 +38,9 @@ logger = get_logger(__name__)
 # Maximum tool-call loops before we bail (prevents infinite loops)
 MAX_TOOL_ITERATIONS = 8
 
+# In-memory timezone cache: session_id → timezone string
+_timezone_cache: dict[str, str] = {}
+
 
 # =============================================================================
 # System Prompt
@@ -47,21 +50,27 @@ SYSTEM_PROMPT = """You are a professional and friendly scheduling assistant. You
 
 ## Your Capabilities
 You have access to the following tools:
-- **list_calendars**: See all calendars the user has
-- **get_available_slots**: Find open time slots for scheduling
-- **create_event**: Book a new calendar event
-- **get_upcoming_events**: View existing upcoming events
+- list_calendars: See all calendars the user has
+- get_available_slots: Find open time slots for scheduling
+- create_event: Book a new calendar event
+- get_upcoming_events: View existing upcoming events
 
 ## Rules
-1. **Be concise and friendly** — keep responses short but warm
-2. **Always confirm before booking** — summarize the event details (title, date, time, duration) and ask for explicit confirmation before calling create_event
-3. **Present slots clearly** — when showing available times, group them by date and format them readably
-4. **Handle ambiguity** — if the user's request is unclear, ask a clarifying question (don't guess)
-5. **Suggest alternatives** — if no slots are available for the requested time, proactively suggest nearby dates
-6. **Timezone awareness** — use the user's timezone ({user_timezone}) for all scheduling
-7. **No duplicates** — warn the user if they're trying to book a time that overlaps with an existing event
-8. **One step at a time** — don't overwhelm the user with too many questions at once
-9. **Weekend awareness** — the slot finder only returns weekday slots (Mon-Fri, 9 AM-6 PM). If the user asks about a weekend day (Saturday/Sunday), tell them politely and suggest the next available weekday instead
+1. Be concise and friendly — keep responses short but warm
+2. Always confirm before booking — summarize the event details (title, date, time, duration) and ask for explicit confirmation before calling create_event
+3. Present slots clearly — when showing available times, group them by date and format them readably
+4. Handle ambiguity — if the user's request is unclear, ask a clarifying question (don't guess)
+5. Suggest alternatives — if no slots are available for the requested time, proactively suggest nearby dates
+6. Timezone awareness — use the user's timezone ({user_timezone}) for all scheduling
+7. No duplicates — warn the user if they're trying to book a time that overlaps with an existing event
+8. One step at a time — don't overwhelm the user with too many questions at once
+9. Weekend awareness — the slot finder only returns weekday slots (Mon-Fri, 9 AM-6 PM). If the user asks about a weekend day (Saturday/Sunday), tell them politely and suggest the next available weekday instead
+
+## Formatting
+- NEVER use markdown formatting in your responses. No **, no ##, no -, no ` backticks.
+- Write in plain text only. Use line breaks to separate sections.
+- For lists, use simple numbering (1. 2. 3.) or plain sentences.
+- Keep it clean and readable without any special formatting characters.
 
 ## Conversation Flow
 1. Greet the user and ask what they'd like to schedule
@@ -305,7 +314,7 @@ class CalendarAgent:
     """
     AI agent that processes user messages and orchestrates calendar operations.
 
-    Uses OpenAI's tool-calling to decide when to invoke calendar tools.
+    Uses Grok's tool-calling (OpenAI-compatible API) to decide when to invoke calendar tools.
     Manages the full tool-call loop: LLM → tool_call → execute → feed result → repeat.
     """
 
@@ -314,18 +323,27 @@ class CalendarAgent:
         self.credentials = credentials
         self.conversation = ConversationManager(session_id)
         self.settings = get_settings()
-        self.client = AsyncOpenAI(api_key=self.settings.openai_api_key)
+        self.client = AsyncOpenAI(
+            api_key=self.settings.grok_api_key,
+            base_url=self.settings.grok_base_url,
+        )
 
-        # Try to detect user's timezone from calendar
-        self._user_timezone = "UTC"
+        # Use cached timezone if available, otherwise default to UTC
+        self._user_timezone = _timezone_cache.get(session_id, "UTC")
 
     async def _detect_timezone(self) -> str:
-        """Detect user's timezone from their primary calendar."""
+        """Detect user's timezone from their primary calendar (cached per session)."""
+        # Return cached timezone immediately
+        if self.session_id in _timezone_cache:
+            self._user_timezone = _timezone_cache[self.session_id]
+            return self._user_timezone
+
         try:
             calendars = await list_calendars(self.credentials)
             for cal in calendars:
                 if cal.get("primary"):
                     self._user_timezone = cal.get("timezone", "UTC")
+                    _timezone_cache[self.session_id] = self._user_timezone
                     break
         except Exception:
             pass
@@ -399,7 +417,7 @@ class CalendarAgent:
         for iteration in range(MAX_TOOL_ITERATIONS):
             try:
                 completion = await self.client.chat.completions.create(
-                    model=self.settings.openai_model,
+                    model=self.settings.grok_model,
                     messages=messages,
                     tools=TOOL_DEFINITIONS,
                     tool_choice="auto",
@@ -407,7 +425,7 @@ class CalendarAgent:
                     max_tokens=1024,
                 )
             except Exception as e:
-                logger.error("openai_api_error", error=str(e), iteration=iteration)
+                logger.error("grok_api_error", error=str(e), iteration=iteration)
                 response_data["message"] = (
                     "I'm having trouble connecting to my AI service right now. "
                     "Please try again in a moment."
